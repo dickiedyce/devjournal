@@ -38,6 +38,11 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(exe);
 
+    // Install man page to zig-out/share/man/man1/
+    b.getInstallStep().dependOn(
+        &b.addInstallFile(b.path("docs/devjournal.1"), "share/man/man1/devjournal.1").step,
+    );
+
     // Run step
     const run_step = b.step("run", "Run devjournal");
     const run_cmd = b.addRunArtifact(exe);
@@ -48,11 +53,12 @@ pub fn build(b: *std.Build) void {
     // Install step: copy binary to ~/.local/bin/
     const install_cmd = b.addSystemCommand(&.{
         "sh", "-c",
-        \\mkdir -p "$HOME/.local/bin" && cp -f "$1" "$HOME/.local/bin/devjournal" && codesign --sign - --force "$HOME/.local/bin/devjournal" 2>/dev/null; echo "Installed to $HOME/.local/bin/devjournal"
+        \\mkdir -p "$HOME/.local/bin" "$HOME/.local/share/man/man1" && cp -f "$1" "$HOME/.local/bin/devjournal" && codesign --sign - --force "$HOME/.local/bin/devjournal" 2>/dev/null; cp -f "$2" "$HOME/.local/share/man/man1/devjournal.1"; echo "Installed to $HOME/.local/bin/devjournal (man page: $HOME/.local/share/man/man1/devjournal.1)"
         \\
     });
     install_cmd.addArg("sh"); // $0
     install_cmd.addArtifactArg(exe); // $1 = binary path
+    install_cmd.addFileArg(b.path("docs/devjournal.1")); // $2 = man page path
     install_cmd.step.dependOn(&exe.step);
     const install_top = b.step("install-local", "Install devjournal to ~/.local/bin/");
     install_top.dependOn(&install_cmd.step);

@@ -1,0 +1,267 @@
+.TH DEVJOURNAL 1 "August 2026" "devjournal" "User Commands"
+.SH NAME
+devjournal \- manage coding journals
+.SH SYNOPSIS
+.B devjournal
+.RI [ global-options ]
+.I command
+.RI [ args... ]
+.SH DESCRIPTION
+.B devjournal
+is a CLI tool for managing the journaling process for coding projects.
+It works standalone from the command line, alongside markdown-based tools
+like Obsidian, and as an MCP server for AI agents.
+.PP
+A journal is a directory of markdown files (backlog, daily notes, session
+notes, Architecture Decision Records, and generic tagged notes) with
+deterministic IDs, atomic writes, and an mtime conflict guard to prevent
+data loss.
+.SH GLOBAL OPTIONS
+.TP
+.B \-\-json
+Output as JSON (for scripting and AI agents).
+.TP
+.B \-\-utc
+Write timestamps in UTC instead of local time.
+.TP
+.B \-\-mcp
+Run as an MCP server (JSON-RPC 2.0 over stdio) instead of executing a command.
+.TP
+.B DEVJOURNAL_JSON=1
+Same as
+.BR \-\-json
+(environment variable).
+.TP
+.B DEVJOURNAL_UTC=1
+Same as
+.BR \-\-utc
+(environment variable).
+.PP
+Timestamps (daily entry times,
+.B @done
+stamps, note/ADR dates) default to local time, honouring
+.B $TZ
+and
+.BR /etc/localtime .
+.SH COMMANDS
+.SS init
+.TP
+.B init [\-\-project \fIname\fB] [\-\-journal \fIpath\fB]
+Initialize journal structure.
+.SS backlog
+Manage backlog items.
+.TP
+.B backlog list [\-\-all]
+List open backlog items (with priorities).
+.TP
+.B backlog add \fItext\fB [\-\-priority \fIlevel\fB]
+Add a backlog item. Priority level is
+.BR high ,
+.BR medium ,
+or
+.B low
+(default: medium).
+.TP
+.B backlog done \fIid\fB
+Mark item done with timestamp.
+.TP
+.B backlog toggle \fIid\fB
+Toggle a task checkbox (check/uncheck).
+.TP
+.B backlog reorder \fIid\fB [\fIid\fB...]
+Move items to top in order.
+.TP
+.B backlog prioritise \fIid\fB \fIpos\fB
+Move item to specific position.
+.SS daily
+Manage daily notes.
+.TP
+.B daily show
+Show today's daily note.
+.TP
+.B daily append \fItext\fB
+Append timestamped entry.
+.TP
+.B daily prepend \fItext\fB
+Prepend entry (after frontmatter).
+.SS session
+Session notes.
+.TP
+.B session create \fItopic\fB
+Create session note from today's entries.
+.TP
+.B session list
+List all session notes.
+.SS project
+Project management.
+.TP
+.B project overview
+Show project metadata.
+.TP
+.B project summary
+Show activity summary.
+.SS adr
+Architecture Decision Records.
+.TP
+.B adr create \fItitle\fB
+Create a new ADR (auto-numbered, with frontmatter).
+.TP
+.B adr list
+List all ADRs.
+.SS note
+Generic notes.
+.TP
+.B note create \fItitle\fB [\fItag\fB...] [\-\-body \fItext\fB]
+Create a tagged note. Body is read from
+.B \-\-body
+or stdin.
+.SS Other commands
+.TP
+.B search \fIquery\fB
+Case-insensitive full-text search across all journal files.
+.TP
+.B dashboard
+Cross-project overview.
+.TP
+.B relocate [\fIpath\fB]
+Fix moved journal path.
+.TP
+.B help
+Show help.
+.TP
+.B version
+Show version.
+.SH EXIT STATUS
+.B 0
+on success, non-zero on error.
+.SH FILES
+.TP
+.I .devjournal.toml
+Per-project configuration in the project root. Keys:
+.B journal
+(journal path), and
+.B [project_meta]
+with
+.BR description ,
+.BR repo ,
+.B tech
+(list), and
+.BR status .
+.TP
+.I ~/.config/devjournal/config.toml
+Optional global configuration (respects
+.BR $XDG_CONFIG_HOME ,
+defaulting to
+.IR ~/.config ).
+When
+.B vault_root
+is set under
+.BR [defaults] ,
+.B devjournal init
+creates journals under
+.IR {vault_root}/Projects/{name}/
+automatically.
+.TP
+.I journal/
+The journal directory itself:
+.RS
+.TP
+.I overview.md
+Project metadata (YAML frontmatter).
+.TP
+.I backlog.md
+Task list with deterministic IDs.
+.TP
+.I daily/YYYY-MM-DD.md
+Daily notes.
+.TP
+.I sessions/YYYY-MM-DD Topic.md
+Session notes.
+.TP
+.I adr/ADR-NNN.md
+Architecture Decision Records.
+.TP
+.I notes/
+Generic tagged notes.
+.RE
+.SS Journal path priority
+When running
+.BR "devjournal init" :
+.IP 1. 3
+.B \-\-journal \fIpath\fB
+flag (explicit)
+.IP 2. 3
+.B vault_root
+from global config \(-> \fI{vault_root}/Projects/{name}/\fR
+.IP 3. 3
+.I ./journal/
+(default fallback)
+.SH MCP SERVER
+Run
+.B devjournal \-\-mcp
+to expose 11 MCP tools
+.RB ( devjournal_init ,
+.BR devjournal_backlog_list ,
+etc.) via JSON-RPC 2.0 over stdio, for AI agent integration.
+.SH EXAMPLES
+Initialize a journal and add work:
+.PP
+.RS
+.nf
+devjournal init \-\-project MyProject
+devjournal backlog add "Implement feature X"
+devjournal backlog add "Fix bug Y" \-\-priority high
+.fi
+.RE
+.PP
+Log daily work and mark items done:
+.PP
+.RS
+.nf
+devjournal daily append "Started working on feature X"
+devjournal backlog done [#20260809-xxxx]
+.fi
+.RE
+.PP
+Create a session note and an ADR:
+.PP
+.RS
+.nf
+devjournal session create "Build feature X"
+devjournal adr create "Use Zig for CLI tool"
+.fi
+.RE
+.PP
+Search and overview:
+.PP
+.RS
+.nf
+devjournal search "feature X"
+devjournal dashboard
+.fi
+.RE
+.SH ENVIRONMENT
+.TP
+.B DEVJOURNAL_JSON
+Set to
+.B 1
+or
+.B true
+to enable JSON output.
+.TP
+.B DEVJOURNAL_UTC
+Set to
+.B 1
+or
+.B true
+to write timestamps in UTC.
+.TP
+.B TZ
+Timezone used for local timestamps.
+.TP
+.B XDG_CONFIG_HOME
+Base directory for the global config file.
+.SH LICENSE
+MIT
+.SH SEE ALSO
+Full documentation and source at the project repository.
