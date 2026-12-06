@@ -18,13 +18,15 @@ A CLI tool for managing the journaling process for coding projects. Works standa
 ## Installation
 
 ```bash
-# Build and install to ~/.local/bin/
+# Build and install to ~/.local/bin/ (plus man page to ~/.local/share/man/man1/)
 zig build install-local
 
 # Or just build
 zig build
-# Binary at ./zig-out/bin/devjournal
+# Binary at ./zig-out/bin/devjournal, man page at ./zig-out/share/man/man1/devjournal.1
 ```
+
+Then read the man page with `man devjournal`.
 
 Requires Zig 0.17.0+.
 
