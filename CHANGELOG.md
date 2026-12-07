@@ -5,6 +5,12 @@ All notable changes to DevJournal will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **`backlog add` panicked (index out of bounds) when `backlog.md` had no trailing newline.** `insertAfterLastOpenItem` assumed every line was followed by `\n` and computed an insertion position one past the end of the file (e.g. `index 431, len 430`) when the last open item was the final, newline-less line. Positions are now tracked explicitly and the missing newline is added, so `backlog add` works on files without a trailing newline (the same applies to the `devjournal_backlog_add` MCP tool).
+
 ## [0.5.1] - 2026-12-07
 
 ### Fixed

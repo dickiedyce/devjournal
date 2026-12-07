@@ -557,30 +557,43 @@ fn cmdBacklogAdd(allocator: Allocator, io: Io, text: []const u8, priority: ?core
 }
 
 fn insertAfterLastOpenItem(allocator: Allocator, content: []const u8, new_line: []const u8) ![]const u8 {
-    // Find the end position of the last unchecked item line (after its \n)
+    // Find the end position of the last unchecked item line (after its \n).
+    // The content may lack a trailing newline, so track positions explicitly
+    // instead of assuming every line is followed by a newline.
     var last_open_end: ?usize = null;
     var lines = std.mem.splitScalar(u8, content, '\n');
     var pos: usize = 0;
     while (lines.next()) |line| {
+        const line_end = pos + line.len;
         if (core.backlog.parseItemLine(line)) |item| {
             if (!item.checked) {
-                last_open_end = pos + line.len + 1; // position right after the \n
+                // Position right after this line's newline. If the line is
+                // the final, newline-less line, insert a newline first so the
+                // new item starts on its own line.
+                last_open_end = line_end + 1;
             }
         }
-        pos += line.len + 1; // +1 for newline
+        pos = line_end + 1; // +1 for the newline, if any
     }
 
     if (last_open_end) |end| {
-        // Splice: content_before + new_line + \n + content_after
-        return allocator.print("{s}{s}\n{s}", .{
-            content[0..end],
+        // Splice: content_before + new_line + \n + content_after.
+        // When the item was the final, newline-less line, `end` sits just past
+        // the end of content; insert the missing \n before the new line.
+        const split = @min(end, content.len);
+        const sep: []const u8 = if (split < end) "\n" else "";
+        return allocator.print("{s}{s}{s}\n{s}", .{
+            content[0..split],
+            sep,
             new_line,
-            content[end..],
+            content[split..],
         });
     }
 
-    // No open items - append at end
-    return allocator.print("{s}{s}\n", .{ content, new_line });
+    // No open items - append at end. Add a newline first if the content
+    // does not end with one (empty content needs no separator).
+    const sep: []const u8 = if (content.len == 0 or content[content.len - 1] == '\n') "" else "\n";
+    return allocator.print("{s}{s}{s}\n", .{ content, sep, new_line });
 }
 
 fn cmdBacklogDone(allocator: Allocator, io: Io, id_str: []const u8, json_output: bool) !void {
@@ -2450,4 +2463,51 @@ test "parseNoteCreateArgs rejects unknown flags" {
 test "parseNoteCreateArgs rejects --foo flag" {
     const args = [_][]const u8{ "--foo", "Title" };
     try testing.expectError(error.UnknownFlag, parseNoteCreateArgs(testing.allocator, &args));
+}
+
+test "insertAfterLastOpenItem after last open item" {
+    const content = "# Backlog\n- [ ] first [#20260809-aaaa]\n- [x] done [#20260809-bbbb]\n- [ ] second [#20260809-cccc]\n\nSome trailer.\n";
+    const result = try insertAfterLastOpenItem(testing.allocator, content, "- [ ] new [#20260809-dddd]");
+    defer testing.allocator.free(result);
+
+    try testing.expectEqualStrings(
+        "# Backlog\n- [ ] first [#20260809-aaaa]\n- [x] done [#20260809-bbbb]\n- [ ] second [#20260809-cccc]\n- [ ] new [#20260809-dddd]\n\nSome trailer.\n",
+        result,
+    );
+}
+
+test "insertAfterLastOpenItem with no trailing newline" {
+    // Regression: content without a trailing \n used to panic
+    // (index out of bounds) when the last open item was the final line.
+    const content = "# Backlog\n- [ ] first\n- [x] done\n- [ ] second";
+    const result = try insertAfterLastOpenItem(testing.allocator, content, "- [ ] new");
+    defer testing.allocator.free(result);
+
+    try testing.expectEqualStrings(
+        "# Backlog\n- [ ] first\n- [x] done\n- [ ] second\n- [ ] new\n",
+        result,
+    );
+}
+
+test "insertAfterLastOpenItem with no open items and no trailing newline" {
+    const content = "# Backlog\n- [x] done";
+    const result = try insertAfterLastOpenItem(testing.allocator, content, "- [ ] new");
+    defer testing.allocator.free(result);
+
+    try testing.expectEqualStrings("# Backlog\n- [x] done\n- [ ] new\n", result);
+}
+
+test "insertAfterLastOpenItem with no open items and trailing newline" {
+    const content = "# Backlog\n- [x] done\n";
+    const result = try insertAfterLastOpenItem(testing.allocator, content, "- [ ] new");
+    defer testing.allocator.free(result);
+
+    try testing.expectEqualStrings("# Backlog\n- [x] done\n- [ ] new\n", result);
+}
+
+test "insertAfterLastOpenItem with empty content" {
+    const result = try insertAfterLastOpenItem(testing.allocator, "", "- [ ] new");
+    defer testing.allocator.free(result);
+
+    try testing.expectEqualStrings("- [ ] new\n", result);
 }
