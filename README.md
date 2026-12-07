@@ -14,6 +14,7 @@ A CLI tool for managing the journaling process for coding projects. Works standa
 - **Full-text search** — case-insensitive search across all journal files
 - **MCP server** — JSON-RPC 2.0 transport for AI agent integration
 - **Atomic writes** — mtime conflict guard prevents data loss
+- **File-provider resilience** — graceful handling of iCloud-evicted/dataless files instead of crashes
 
 ## Installation
 

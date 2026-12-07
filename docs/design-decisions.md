@@ -178,6 +178,7 @@ Estimated ~200-400 lines. Fully testable, zero dependencies. If full YAML compli
 - **Mtime guard:** Before writing, check that the file's mtime matches what was seen at read time. If it changed (e.g. Obsidian edited the file), abort with an error and suggest retrying.
 - **`--force` flag:** Overrides the mtime guard.
 - **No file locking.** Obsidian doesn't lock files, so locking would only partially solve the problem.
+- **File-provider resilience (iCloud):** Journals may live in iCloud Drive or other file-provider-managed locations where files can be *dataless* (evicted/offline — metadata present, content not downloaded). Reading such a file fails at the OS level (e.g. `EDEADLK`, `EAGAIN`) in ways the Zig standard library does not map to a named error, surfacing as `error.Unexpected` via `posix.unexpectedErrno`. Rather than crash with an error-return-trace panic, `io.readFromDir` maps any collapsed `error.ReadFailed` from a read into a recoverable `error.WouldBlock`, and callers surface a clear "stored in iCloud, not downloaded" message (with `brctl download` as the recovery path) instead of a stack trace. Unknown errnos are never allowed to reach `unexpectedErrno` as a fatal crash — they map to error returns. This is tracked as a parent design item for further hardening (e.g. proactive materialization via `NSFileCoordinator`/`brctl download`).
 
 ---
 
