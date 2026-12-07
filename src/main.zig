@@ -6,7 +6,7 @@ const core = @import("core");
 const io_mod = @import("io");
 const mcp = @import("mcp");
 
-const VERSION = "0.5.0";
+const VERSION = "0.5.1";
 
 /// Seconds east of UTC applied to all timestamps (0 when --utc is given).
 var utc_offset_secs: i64 = 0;
@@ -315,9 +315,15 @@ fn cmdBacklogList(allocator: Allocator, io: Io, args: []const []const u8, json_o
         if (std.mem.eql(u8, arg, "--all")) show_all = true;
     }
 
-    const read = io_mod.readFromDir(allocator, Io.Dir.cwd(), io, journalPath(allocator, io, "backlog.md")) catch {
-        try printError(io, "backlog list", "backlog.md not found. Run 'devjournal init' first.");
-        return;
+    const read = io_mod.readFromDir(allocator, Io.Dir.cwd(), io, journalPath(allocator, io, "backlog.md")) catch |err| switch (err) {
+        error.WouldBlock => {
+            try printError(io, "backlog list", "backlog.md is stored in iCloud but not downloaded. Run 'brctl download' on the journal directory and try again.");
+            return;
+        },
+        else => {
+            try printError(io, "backlog list", "backlog.md not found. Run 'devjournal init' first.");
+            return;
+        },
     };
     defer read.deinit();
 
@@ -1335,6 +1341,10 @@ fn cmdNote(allocator: Allocator, io: Io, args: []const []const u8, json_output: 
                 try printError(io, "note create", "--body requires a value");
                 return;
             },
+            error.UnknownFlag => {
+                try printError(io, "note create", "unknown flag. Use --help for usage.");
+                return;
+            },
             else => return err,
         };
         defer allocator.free(parsed.tags);
@@ -1376,6 +1386,8 @@ fn parseNoteCreateArgs(allocator: Allocator, args: []const []const u8) !NoteCrea
             body = args[i];
         } else if (std.mem.startsWith(u8, arg, "--body=")) {
             body = arg["--body=".len..];
+        } else if (std.mem.startsWith(u8, arg, "--")) {
+            return error.UnknownFlag;
         } else if (title == null) {
             title = arg;
         } else {
@@ -2428,4 +2440,14 @@ test "parseNoteCreateArgs errors without title" {
 test "parseNoteCreateArgs errors when --body lacks a value" {
     const args = [_][]const u8{ "Title", "--body" };
     try testing.expectError(error.MissingBodyValue, parseNoteCreateArgs(testing.allocator, &args));
+}
+
+test "parseNoteCreateArgs rejects unknown flags" {
+    const args = [_][]const u8{ "Title", "--help" };
+    try testing.expectError(error.UnknownFlag, parseNoteCreateArgs(testing.allocator, &args));
+}
+
+test "parseNoteCreateArgs rejects --foo flag" {
+    const args = [_][]const u8{ "--foo", "Title" };
+    try testing.expectError(error.UnknownFlag, parseNoteCreateArgs(testing.allocator, &args));
 }

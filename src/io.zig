@@ -26,7 +26,15 @@ pub fn readFromDir(allocator: Allocator, dir: Dir, io: Io, subpath: []const u8) 
     const stat = try file.stat(io);
     var read_buf: [4096]u8 = undefined;
     var reader = file.reader(io, &read_buf);
-    const content = try reader.interface.allocRemaining(allocator, .unlimited);
+    // `allocRemaining` collapses lower-level read errors (including
+    // `error.Unexpected` from `posix.unexpectedErrno` for unmapped errnos like
+    // EDEADLK=11 from iCloud-evicted dataless files) into `error.ReadFailed`.
+    // Map it to a recoverable `error.WouldBlock` so callers can give a friendly
+    // message instead of crashing with an error-return-trace panic.
+    const content = reader.interface.allocRemaining(allocator, .unlimited) catch |err| switch (err) {
+        error.ReadFailed => return error.WouldBlock,
+        else => return err,
+    };
 
     return ReadResult{
         .content = content,

@@ -38,7 +38,22 @@ pub fn buildSessionNote(
 pub fn formatFilename(date: ids.Id.Date, topic: []const u8, buf: *[128]u8) []const u8 {
     var date_buf: [10]u8 = undefined;
     const date_str = formatDate(&date_buf, date);
-    return std.fmt.bufPrint(buf, "{s} {s}.md", .{ date_str, topic }) catch unreachable;
+    var safe_buf: [128]u8 = undefined;
+    const safe_topic = sanitizeTopic(topic, &safe_buf);
+    return std.fmt.bufPrint(buf, "{s} {s}.md", .{ date_str, safe_topic }) catch unreachable;
+}
+
+/// Sanitize a topic for safe use in a filename: replace path separators (`/`)
+/// and macOS-forbidden characters (`:`) with `-`.
+fn sanitizeTopic(topic: []const u8, buf: *[128]u8) []const u8 {
+    if (topic.len > buf.len) return topic[0..buf.len]; // truncation safe-guard
+    for (topic, 0..) |c, i| {
+        buf[i] = switch (c) {
+            '/', '\\', ':' => '-',
+            else => c,
+        };
+    }
+    return buf[0..topic.len];
 }
 
 fn formatDate(buf: *[10]u8, date: ids.Id.Date) []const u8 {
@@ -53,6 +68,12 @@ test "formatFilename produces correct filename" {
     var buf: [128]u8 = undefined;
     const name = formatFilename(.{ .year = 2026, .month = 8, .day = 9 }, "Implement YAML parser", &buf);
     try testing.expectEqualStrings("2026-08-09 Implement YAML parser.md", name);
+}
+
+test "formatFilename sanitizes path separators and colons" {
+    var buf: [128]u8 = undefined;
+    const name = formatFilename(.{ .year = 2026, .month = 8, .day = 9 }, "Fix: foo/bar bug", &buf);
+    try testing.expectEqualStrings("2026-08-09 Fix- foo-bar bug.md", name);
 }
 
 test "buildSessionNote with entries" {
