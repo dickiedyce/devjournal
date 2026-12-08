@@ -5,7 +5,7 @@ All notable changes to DevJournal will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.6.1] - 2026-12-08
+## [0.6.2] - 2026-12-08
 
 ### Added
 
@@ -16,12 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **"Run 'brctl download'" error instead of self-recovery.** `brctl download` reports success as soon as the download is *queued*, so the single immediate retry in `io.readFromDir` could still hit the dataless file and fail, surfacing an error that told the user to run `brctl download` themselves — even though DevJournal had just run it. Reads now poll the file until the materialization lands (bounded window), so an evicted file is virtually always read transparently; the user-facing message only appears when the content genuinely cannot be downloaded (offline), and it no longer suggests manual `brctl` steps.
 - **`backlog list` printed free-form error text on `--json`.** The error path wrote `error: …` prose to stderr regardless of output mode; it now emits a `{"error":…,"context":…}` object when `--json` is active, so machine consumers never see unparseable output.
+- **Session notes had `project: Project` instead of the journal's real project name.** `session create` (CLI) and `devjournal_session_create` (MCP) hardcoded `"Project"` in the session note's frontmatter, because nothing ever resolved the project name — it lives in the journal's `overview.md` frontmatter (`project:` key), not in `.devjournal.toml`'s `[project_meta]`. A new `projectName` resolver reads it from `overview.md` and both call sites now use it (falling back to `Project` only when the overview is missing or unparsable).
 
 ## [0.6.0] - 2026-12-08
 
 ### Added
 
-- **`zig build` now installs to `~/.local/bin` automatically.** The default install step copies the binary and man page to the user's local prefix (and re-signs the binary on macOS), so the binary on `PATH` stays in sync with the source without a separate `install-local` step. `zig build install-local` remains as an explicit alias for the same copy. Version is now easy to check staleness with `devjournal version` (currently 0.6.1).
+- **`zig build` now installs to `~/.local/bin` automatically.** The default install step copies the binary and man page to the user's local prefix (and re-signs the binary on macOS), so the binary on `PATH` stays in sync with the source without a separate `install-local` step. `zig build install-local` remains as an explicit alias for the same copy. Version is now easy to check staleness with `devjournal version` (currently 0.6.2).
 - **`adr write`, `adr edit`, and `adr show` for ADR bodies.** Previously `adr create` only stubbed the ADR file — there was no way to write the body content through the CLI, requiring a manual file edit. Now:
   - `adr show <id>` prints an ADR's full content. The id accepts `1`, `001`, `ADR-1`, `ADR-001`, or `ADR-001.md`.
   - `adr write <id> [--body <text>] [--context <text>] [--decision <text>]` replaces the Context/Decision(/Consequences) sections. Body text comes from `--body` or piped stdin. `--context`/`--decision` set those sections directly and `--body` fills Consequences.
@@ -61,6 +62,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 See git history for earlier changes.
 
+[0.6.2]: https://github.com/dickiedyce/devjournal/compare/0.6.1...0.6.2
 [0.6.1]: https://github.com/dickiedyce/devjournal/compare/0.6.0...0.6.1
 [0.6.0]: https://github.com/dickiedyce/devjournal/compare/0.5.1...0.6.0
 [0.5.1]: https://github.com/dickiedyce/devjournal/compare/0.5...0.5.1

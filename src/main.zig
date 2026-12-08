@@ -6,7 +6,7 @@ const core = @import("core");
 const io_mod = @import("io");
 const mcp = @import("mcp");
 
-const VERSION = "0.6.1";
+const VERSION = "0.6.2";
 
 /// Suppress `std.posix.unexpectedErrno`'s "unexpected errno" + stack-trace dump.
 ///
