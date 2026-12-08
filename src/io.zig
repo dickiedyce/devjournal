@@ -10,6 +10,18 @@ const File = Io.File;
 /// `brctl download` only exists on macOS (Apple file providers: iCloud Drive).
 pub const hydration_supported = builtin.os.tag == .macos;
 
+/// How long to wait for `brctl download` to report back before killing it.
+/// A wedged CloudDocs daemon must never hang the CLI.
+const hydration_timeout_ns = 10 * std.time.ns_per_s;
+
+/// How many times a read is attempted while waiting for a queued
+/// `brctl download` to materialize the file (first attempt is immediate).
+const hydration_retry_attempts: usize = 6;
+
+/// Delay between materialization read attempts. iCloud typically lands the
+/// content within a second or two of the download request.
+const hydration_retry_delay: Io.Timeout = .{ .duration = .{ .raw = .fromNanoseconds(500 * std.time.ns_per_ms), .clock = .awake } };
+
 // Error types inferred from function bodies
 
 /// Read a file's content and capture its mtime.
@@ -26,8 +38,11 @@ pub const ReadResult = struct {
 /// Read a file relative to a directory.
 ///
 /// If the first read fails (a file-provider may have evicted the content — a
-/// *dataless* iCloud file), tries to materialize the file before giving up,
-/// so callers read successfully instead of erroring out.
+/// *dataless* iCloud file), asks the file provider to materialize the file
+/// (`brctl download`), waits for the materialization to land, and retries the
+/// read. Callers read successfully instead of erroring out; `error.WouldBlock`
+/// only surfaces when the content genuinely cannot be downloaded (offline,
+/// non-file-provider path, non-macOS).
 pub fn readFromDir(allocator: Allocator, dir: Dir, io: Io, subpath: []const u8) !ReadResult {
     var stat: File.Stat = undefined;
 
@@ -43,17 +58,28 @@ pub fn readFromDir(allocator: Allocator, dir: Dir, io: Io, subpath: []const u8) 
     }
 
     // The read failed: the content is likely not materialized locally. Ask the
-    // file provider to download it, then retry the read once.
+    // file provider to download it, then poll the read until the
+    // materialization lands.
     if (!hydration_supported) return error.WouldBlock;
-    if (!tryHydrate(allocator, dir, io, subpath)) return error.WouldBlock;
+    const hydrated = tryHydrate(allocator, dir, io, subpath);
 
-    const content = readFileOnce(allocator, dir, io, subpath, &stat) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        // Anything else (still dataless, vanished, unexpected errno) degrades
-        // to the recoverable error callers already know how to report.
-        else => return error.WouldBlock,
-    };
-    return ReadResult{ .content = content, .mtime = stat.mtime, .allocator = allocator };
+    // `brctl download` reports success as soon as the download is *queued*,
+    // not once the bytes have landed — a read immediately after can still hit
+    // the dataless file and fail. Give the materialization a bounded window
+    // to complete before giving up.
+    const attempts: usize = if (hydrated) hydration_retry_attempts else 1;
+    for (0..attempts) |attempt| {
+        if (attempt != 0) Io.Timeout.sleep(hydration_retry_delay, io) catch {};
+        if (readFileOnce(allocator, dir, io, subpath, &stat)) |content| {
+            return ReadResult{ .content = content, .mtime = stat.mtime, .allocator = allocator };
+        } else |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {},
+        }
+    }
+    // Still unreadable (still dataless, offline, vanished, unexpected errno):
+    // degrade to the recoverable error callers know how to report.
+    return error.WouldBlock;
 }
 
 /// One open-read-close of `subpath`, capturing the file's mtime into `stat_out`.
@@ -80,10 +106,14 @@ fn tryHydrate(allocator: Allocator, dir: Dir, io: Io, subpath: []const u8) bool 
     defer allocator.free(abs);
 
     const argv: []const []const u8 = &.{ "brctl", "download", abs };
+    // A bounded timeout so a wedged CloudDocs daemon cannot hang the CLI:
+    // `run` kills the child and reports `error.Timeout`, which we treat as a
+    // failed hydration.
     const result = std.process.run(allocator, io, .{
         .argv = argv,
         .stdout_limit = .limited(4096),
         .stderr_limit = .limited(4096),
+        .timeout = .{ .duration = .{ .raw = .fromNanoseconds(hydration_timeout_ns), .clock = .awake } },
     }) catch return false;
     defer {
         allocator.free(result.stdout);
@@ -93,13 +123,38 @@ fn tryHydrate(allocator: Allocator, dir: Dir, io: Io, subpath: []const u8) bool 
     return result.term.success();
 }
 
+/// Whether a failed read is a file-provider materialization problem (iCloud
+/// evicted/offline content) that `readFromDir` already tried — and failed — to
+/// recover from. Callers use this to pick their message: no manual `brctl`
+/// steps to suggest, since we run those ourselves.
+pub fn isDatalessError(err: anyerror) bool {
+    return err == error.WouldBlock;
+}
+
 /// Proactively materialize `subpath` via the file provider, without reading it.
 /// Useful before operations that walk a tree (search, dashboard) or when the
-/// caller wants to warm a known-needed file. No-op on non-macOS or when the
-/// file provider is unavailable.
+/// caller wants to warm a known-needed file. Blocks until the materialization
+/// has landed (bounded by `hydration_retry_attempts`) so a subsequent read is
+/// likely to succeed. No-op on non-macOS or when the file provider is
+/// unavailable.
 pub fn hydrate(allocator: Allocator, dir: Dir, io: Io, subpath: []const u8) void {
     if (!hydration_supported) return;
-    _ = tryHydrate(allocator, dir, io, subpath);
+    if (!tryHydrate(allocator, dir, io, subpath)) return;
+    materializeWait(allocator, dir, io, subpath);
+}
+
+/// Poll-read `subpath` (discarding the content) until it succeeds or the
+/// bounded window expires. Assumes the file exists and is expected to become
+/// readable; purely a wait for materialization.
+fn materializeWait(allocator: Allocator, dir: Dir, io: Io, subpath: []const u8) void {
+    var stat: File.Stat = undefined;
+    for (0..hydration_retry_attempts) |attempt| {
+        if (attempt != 0) Io.Timeout.sleep(hydration_retry_delay, io) catch {};
+        if (readFileOnce(allocator, dir, io, subpath, &stat)) |content| {
+            allocator.free(content);
+            return;
+        } else |_| {}
+    }
 }
 
 /// Write content atomically using temp-file-then-rename.
@@ -265,4 +320,20 @@ test "hydrate is a no-op when file provider is unavailable" {
     try writeToDir(tmp.dir, testing.io, "a.md", "x", null);
     // Must not panic or hang; on non-macOS it is a hard no-op.
     hydrate(testing.allocator, tmp.dir, testing.io, "a.md");
+}
+
+test "isDatalessError matches the recoverable hydration error" {
+    try testing.expect(isDatalessError(error.WouldBlock));
+    try testing.expect(!isDatalessError(error.FileNotFound));
+    try testing.expect(!isDatalessError(error.OutOfMemory));
+}
+
+test "hydration retry constants are sane" {
+    // The retry loop must give the file provider a real window to land the
+    // download without hanging the CLI: at least one retry after the initial
+    // attempt, delays and timeouts strictly positive and bounded.
+    try testing.expect(hydration_retry_attempts >= 2);
+    try testing.expect(hydration_retry_delay.duration.raw.nanoseconds > 0);
+    try testing.expect(hydration_retry_delay.duration.raw.nanoseconds < hydration_timeout_ns);
+    try testing.expect(hydration_timeout_ns <= 60 * std.time.ns_per_s);
 }

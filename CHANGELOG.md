@@ -5,20 +5,29 @@ All notable changes to DevJournal will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-08
+
+### Added
+
+- **Automatic hydration of iCloud-evicted files.** When a read fails because a file's content is *dataless* (evicted by iCloud Drive or another file provider), `io.readFromDir` resolves the file's real path, runs `brctl download <path>` to ask the file provider to materialize the content, and polls the read until the download lands (up to ~2.5s) before giving up. Since `brctl download` returns as soon as the download is *queued*, the polling is what makes recovery reliable: a read that races the materialization no longer errors out. If hydration succeeds the caller reads normally (no error, no manual `brctl download` step); if it fails — offline, non-CloudDocs path, or non-macOS — the read degrades to a friendly "stored in iCloud, contents could not be downloaded" message. Hydration is macOS-only (where `brctl` exists); `io.hydrate` exposes the same mechanism for callers that want to warm a path before reading (it now also waits for the materialization to land). The `brctl` call is bounded by a 10s timeout so a wedged CloudDocs daemon can never hang the CLI, and `io.isDatalessError` lets callers recognise the recoverable error.
+- **Dataless-file hints in `search` and `dashboard`.** Tree-walking operations that can't stop at the first iCloud-evicted file now count dataless reads and surface a one-line `note: N file(s) skipped — stored in iCloud but their contents could not be downloaded…` hint (text output; `dataless_skipped` field in JSON), so partial results are never silently incomplete. The hint no longer tells the user to run `brctl download` manually — DevJournal already does that itself.
+
+### Fixed
+
+- **"Run 'brctl download'" error instead of self-recovery.** `brctl download` reports success as soon as the download is *queued*, so the single immediate retry in `io.readFromDir` could still hit the dataless file and fail, surfacing an error that told the user to run `brctl download` themselves — even though DevJournal had just run it. Reads now poll the file until the materialization lands (bounded window), so an evicted file is virtually always read transparently; the user-facing message only appears when the content genuinely cannot be downloaded (offline), and it no longer suggests manual `brctl` steps.
+- **`backlog list` printed free-form error text on `--json`.** The error path wrote `error: …` prose to stderr regardless of output mode; it now emits a `{"error":…,"context":…}` object when `--json` is active, so machine consumers never see unparseable output.
+
 ## [0.6.0] - 2026-12-08
 
 ### Added
 
-- **`zig build` now installs to `~/.local/bin` automatically.** The default install step copies the binary and man page to the user's local prefix (and re-signs the binary on macOS), so the binary on `PATH` stays in sync with the source without a separate `install-local` step. `zig build install-local` remains as an explicit alias for the same copy. Version is now easy to check staleness with `devjournal version` (currently 0.6.0).
-
-- **Automatic hydration of iCloud-evicted files.** When a read fails because a file's content is *dataless* (evicted by iCloud Drive or another file provider), `io.readFromDir` now resolves the file's real path and runs `brctl download <path>` to ask the file provider to materialize the content, then retries the read once. If the download succeeds the caller reads normally (no error, no manual `brctl download` step); if it fails — offline, non-CloudDocs path, or non-macOS — the read degrades to the existing friendly "stored in iCloud, not downloaded" message. Hydration is macOS-only (where `brctl` exists); `io.hydrate` exposes the same mechanism for callers that want to warm a path before reading.
+- **`zig build` now installs to `~/.local/bin` automatically.** The default install step copies the binary and man page to the user's local prefix (and re-signs the binary on macOS), so the binary on `PATH` stays in sync with the source without a separate `install-local` step. `zig build install-local` remains as an explicit alias for the same copy. Version is now easy to check staleness with `devjournal version` (currently 0.6.1).
 - **`adr write`, `adr edit`, and `adr show` for ADR bodies.** Previously `adr create` only stubbed the ADR file — there was no way to write the body content through the CLI, requiring a manual file edit. Now:
   - `adr show <id>` prints an ADR's full content. The id accepts `1`, `001`, `ADR-1`, `ADR-001`, or `ADR-001.md`.
   - `adr write <id> [--body <text>] [--context <text>] [--decision <text>]` replaces the Context/Decision(/Consequences) sections. Body text comes from `--body` or piped stdin. `--context`/`--decision` set those sections directly and `--body` fills Consequences.
   - `adr edit <id> --section <context|decision|consequences> --body <text>` replaces just one named section, leaving the rest of the document untouched. Section name is case-insensitive.
   - Both write paths honour the atomic write + mtime conflict guard. Three new MCP tools (`devjournal_adr_show`, `devjournal_adr_write`, `devjournal_adr_edit`) expose the same capability to agents.
 - **`--section`/`--body` parsing and stdin piping for ADR bodies** mirror `note create`'s conventions, so agents can pipe body text via stdin or pass it inline.
-- **Dataless-file hints in `search` and `dashboard`.** Tree-walking operations that can't stop at the first iCloud-evicted file now count dataless reads and surface a one-line `note: N file(s) skipped — stored in iCloud but not downloaded…` hint (text output; `dataless_skipped` field in JSON), so partial results are never silently incomplete.
 
 ### Fixed
 
@@ -52,5 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 See git history for earlier changes.
 
+[0.6.1]: https://github.com/dickiedyce/devjournal/compare/0.6.0...0.6.1
+[0.6.0]: https://github.com/dickiedyce/devjournal/compare/0.5.1...0.6.0
 [0.5.1]: https://github.com/dickiedyce/devjournal/compare/0.5...0.5.1
 [0.5.0]: https://github.com/dickiedyce/devjournal/compare/0.4...0.5

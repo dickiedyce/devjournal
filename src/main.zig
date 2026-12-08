@@ -6,7 +6,7 @@ const core = @import("core");
 const io_mod = @import("io");
 const mcp = @import("mcp");
 
-const VERSION = "0.6.0";
+const VERSION = "0.6.1";
 
 /// Suppress `std.posix.unexpectedErrno`'s "unexpected errno" + stack-trace dump.
 ///
@@ -178,10 +178,20 @@ fn printVersion(io: Io, json_output: bool) !void {
 }
 
 fn printError(io: Io, context: []const u8, detail: []const u8) !void {
+    try printErrorOpt(io, context, detail, null);
+}
+
+/// Like `printError`, but emits a machine-readable object when `json_output`
+/// is set, so error paths don't corrupt `--json` output with free-form text.
+fn printErrorOpt(io: Io, context: []const u8, detail: []const u8, json_output: ?bool) !void {
     var buf: [1024]u8 = undefined;
     var w = Io.File.writer(.stderr(), io, &buf);
     const out = &w.interface;
-    try out.print("error: {s}: {s}\n", .{ context, detail });
+    if (json_output orelse false) {
+        try out.print("{{\"error\":\"{s}\",\"context\":\"{s}\"}}\n", .{ detail, context });
+    } else {
+        try out.print("error: {s}: {s}\n", .{ context, detail });
+    }
     try out.flush();
 }
 
@@ -336,7 +346,10 @@ fn cmdBacklogList(allocator: Allocator, io: Io, args: []const []const u8, json_o
 
     const read = io_mod.readFromDir(allocator, Io.Dir.cwd(), io, journalPath(allocator, io, "backlog.md")) catch |err| switch (err) {
         error.WouldBlock => {
-            try printError(io, "backlog list", "backlog.md is stored in iCloud but not downloaded. Run 'brctl download' on the journal directory and try again.");
+            // readFromDir already ran 'brctl download' and retried; the content
+            // still could not be materialized (offline or iCloud lagging), so
+            // there is no manual step to suggest — just say what happened.
+            try printErrorOpt(io, "backlog list", "backlog.md is stored in iCloud but its contents could not be downloaded right now. Check your connection and try again.", json_output);
             return;
         },
         else => {
@@ -951,7 +964,7 @@ fn cmdDashboard(allocator: Allocator, io: Io, json_output: bool) !void {
         try out.print("Backlog: {d} open, {d} done\n", .{ open_count, done_count });
         try out.print("Today's entries: {d}\n", .{entry_count});
         if (dataless_count > 0) {
-            try out.print("note: {d} file(s) skipped — stored in iCloud but not downloaded. Run 'brctl download' on the journal directory and re-run.\n", .{dataless_count});
+            try out.print("note: {d} file(s) skipped — stored in iCloud but their contents could not be downloaded right now. Re-run once you're online to include them.\n", .{dataless_count});
         }
     }
     try out.flush();
@@ -1780,7 +1793,7 @@ fn cmdSearch(allocator: Allocator, io: Io, args: []const []const u8, json_output
             }
         }
         if (dataless_count > 0) {
-            try out.print("note: {d} file(s) skipped — stored in iCloud but not downloaded. Run 'brctl download' on the journal directory and re-run.\n", .{dataless_count});
+            try out.print("note: {d} file(s) skipped — stored in iCloud but their contents could not be downloaded right now. Re-run once you're online to include them.\n", .{dataless_count});
         }
     }
     try out.flush();
@@ -2383,7 +2396,7 @@ fn dispatchTool(allocator: Allocator, io: Io, tool_name: []const u8, args_json: 
             return try allocator.print("No matches for \"{s}\"", .{query});
         }
         if (dataless_count > 0) {
-            try buf.print(allocator, "note: {d} file(s) skipped — stored in iCloud but not downloaded.\n", .{dataless_count});
+            try buf.print(allocator, "note: {d} file(s) skipped — stored in iCloud but their contents could not be downloaded right now.\n", .{dataless_count});
         }
         return try buf.toOwnedSlice(allocator);
     }
