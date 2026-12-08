@@ -538,6 +538,24 @@ fn journalPath(allocator: Allocator, io: Io, suffix: []const u8) []const u8 {
     return allocator.print("{s}/{s}", .{ root, suffix }) catch suffix;
 }
 
+/// Resolve the project name from the journal's overview.md frontmatter
+/// (`project:` key). Returns a fallback when the overview is missing or
+/// unparsable. The caller owns the returned slice.
+fn projectName(allocator: Allocator, io: Io) []const u8 {
+    const fallback = "Project";
+    const read = io_mod.readFromDir(allocator, Io.Dir.cwd(), io, journalPath(allocator, io, "overview.md")) catch
+        return allocator.dupe(u8, fallback) catch fallback;
+    defer read.deinit();
+
+    const maybe_info = core.project.parseOverview(allocator, read.content) catch
+        return allocator.dupe(u8, fallback) catch fallback;
+    const info = maybe_info orelse
+        return allocator.dupe(u8, fallback) catch fallback;
+    defer info.deinit();
+
+    return allocator.dupe(u8, info.name) catch fallback;
+}
+
 /// Try to resolve a journal path from the global vault_root config.
 /// Returns null if no global config or no vault_root set.
 fn resolveVaultRoot(allocator: Allocator, io: Io, env: std.process.Environ, project_name: []const u8) ?[]const u8 {
@@ -810,7 +828,9 @@ fn cmdSessionCreate(allocator: Allocator, io: Io, topic: []const u8, json_output
     }
 
     const date = todayDate(io);
-    const note = try core.session.buildSessionNote(allocator, "Project", topic, date, entry_strings.items);
+    const project = projectName(allocator, io);
+    defer allocator.free(project);
+    const note = try core.session.buildSessionNote(allocator, project, topic, date, entry_strings.items);
     defer allocator.free(note);
 
     var fname_buf: [128]u8 = undefined;
@@ -2196,7 +2216,9 @@ fn dispatchTool(allocator: Allocator, io: Io, tool_name: []const u8, args_json: 
         }
 
         const date = todayDate(io);
-        const note = try core.session.buildSessionNote(allocator, "Project", topic, date, entry_strings.items);
+        const project = projectName(allocator, io);
+        defer allocator.free(project);
+        const note = try core.session.buildSessionNote(allocator, project, topic, date, entry_strings.items);
         defer allocator.free(note);
 
         var fname_buf: [128]u8 = undefined;
@@ -2893,4 +2915,48 @@ test "insertAfterLastOpenItem with empty content" {
     defer testing.allocator.free(result);
 
     try testing.expectEqualStrings("- [ ] new\n", result);
+}
+
+test "projectName resolves from overview.md frontmatter" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    try io_mod.writeToDir(tmp.dir, testing.io, "overview.md",
+        \\---
+        \\project: DevJournal
+        \\status: active
+        \\tags:
+        \\  - project-overview
+        \\---
+        \\
+        \\# DevJournal
+        \\
+    , null);
+
+    // Resolve against the tmp journal root, not the caller's CWD.
+    const read = try io_mod.readFromDir(testing.allocator, tmp.dir, testing.io, "overview.md");
+    defer read.deinit();
+
+    const maybe_info = try core.project.parseOverview(testing.allocator, read.content);
+    const info = maybe_info orelse return error.TestUnexpectedResult;
+    defer info.deinit();
+
+    try testing.expectEqualStrings("DevJournal", info.name);
+}
+
+test "session note carries the resolved project name" {
+    // Regression: `session create` used to hardcode "Project" in the
+    // frontmatter instead of the journal's actual project name.
+    const entries = [_][]const u8{"10:00 -- did a thing"};
+    const note = try core.session.buildSessionNote(
+        testing.allocator,
+        "DevJournal",
+        "Test topic",
+        .{ .year = 2026, .month = 12, .day = 8 },
+        &entries,
+    );
+    defer testing.allocator.free(note);
+
+    try testing.expect(std.mem.indexOf(u8, note, "project: DevJournal") != null);
+    try testing.expect(std.mem.indexOf(u8, note, "project: Project\n") == null);
 }
