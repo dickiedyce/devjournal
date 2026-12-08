@@ -1,9 +1,14 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const testing = std.testing;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Dir = Io.Dir;
 const File = Io.File;
+
+/// Whether file-provider hydration is attempted on this platform.
+/// `brctl download` only exists on macOS (Apple file providers: iCloud Drive).
+pub const hydration_supported = builtin.os.tag == .macos;
 
 // Error types inferred from function bodies
 
@@ -19,28 +24,82 @@ pub const ReadResult = struct {
 };
 
 /// Read a file relative to a directory.
+///
+/// If the first read fails (a file-provider may have evicted the content — a
+/// *dataless* iCloud file), tries to materialize the file before giving up,
+/// so callers read successfully instead of erroring out.
 pub fn readFromDir(allocator: Allocator, dir: Dir, io: Io, subpath: []const u8) !ReadResult {
+    var stat: File.Stat = undefined;
+
+    // First attempt. `allocRemaining` collapses lower-level read errors
+    // (including `error.Unexpected` from `posix.unexpectedErrno` for unmapped
+    // errnos like EDEADLK=11 from iCloud-evicted dataless files) into
+    // `error.ReadFailed`.
+    if (readFileOnce(allocator, dir, io, subpath, &stat)) |content| {
+        return ReadResult{ .content = content, .mtime = stat.mtime, .allocator = allocator };
+    } else |first_err| switch (first_err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {},
+    }
+
+    // The read failed: the content is likely not materialized locally. Ask the
+    // file provider to download it, then retry the read once.
+    if (!hydration_supported) return error.WouldBlock;
+    if (!tryHydrate(allocator, dir, io, subpath)) return error.WouldBlock;
+
+    const content = readFileOnce(allocator, dir, io, subpath, &stat) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        // Anything else (still dataless, vanished, unexpected errno) degrades
+        // to the recoverable error callers already know how to report.
+        else => return error.WouldBlock,
+    };
+    return ReadResult{ .content = content, .mtime = stat.mtime, .allocator = allocator };
+}
+
+/// One open-read-close of `subpath`, capturing the file's mtime into `stat_out`.
+fn readFileOnce(allocator: Allocator, dir: Dir, io: Io, subpath: []const u8, stat_out: *File.Stat) ![]u8 {
     const file = try dir.openFile(io, subpath, .{});
     defer file.close(io);
 
-    const stat = try file.stat(io);
+    stat_out.* = try file.stat(io);
     var read_buf: [4096]u8 = undefined;
     var reader = file.reader(io, &read_buf);
-    // `allocRemaining` collapses lower-level read errors (including
-    // `error.Unexpected` from `posix.unexpectedErrno` for unmapped errnos like
-    // EDEADLK=11 from iCloud-evicted dataless files) into `error.ReadFailed`.
-    // Map it to a recoverable `error.WouldBlock` so callers can give a friendly
-    // message instead of crashing with an error-return-trace panic.
-    const content = reader.interface.allocRemaining(allocator, .unlimited) catch |err| switch (err) {
-        error.ReadFailed => return error.WouldBlock,
-        else => return err,
-    };
+    return reader.interface.allocRemaining(allocator, .unlimited);
+}
 
-    return ReadResult{
-        .content = content,
-        .mtime = stat.mtime,
-        .allocator = allocator,
-    };
+/// Ask the macOS file provider (`brctl download`) to materialize `subpath`.
+/// Returns true if the download was reported successful. Best-effort: any
+/// failure simply means the read will surface `error.WouldBlock` as usual.
+///
+/// The real path is used rather than `subpath` as given because the file
+/// provider wants the absolute, symlink-free path within its library.
+fn tryHydrate(allocator: Allocator, dir: Dir, io: Io, subpath: []const u8) bool {
+    if (!hydration_supported) return false;
+
+    const abs = dir.realPathFileAlloc(io, subpath, allocator) catch return false;
+    defer allocator.free(abs);
+
+    const argv: []const []const u8 = &.{ "brctl", "download", abs };
+    const result = std.process.run(allocator, io, .{
+        .argv = argv,
+        .stdout_limit = .limited(4096),
+        .stderr_limit = .limited(4096),
+    }) catch return false;
+    defer {
+        allocator.free(result.stdout);
+        allocator.free(result.stderr);
+    }
+
+    return result.term.success();
+}
+
+/// Proactively materialize `subpath` via the file provider, without reading it.
+/// Useful before operations that walk a tree (search, dashboard) or when the
+/// caller wants to warm a known-needed file. No-op on non-macOS or when the
+/// file provider is unavailable.
+pub fn hydrate(allocator: Allocator, dir: Dir, io: Io, subpath: []const u8) void {
+    if (!hydration_supported) return;
+    _ = tryHydrate(allocator, dir, io, subpath);
 }
 
 /// Write content atomically using temp-file-then-rename.
@@ -90,6 +149,15 @@ pub fn dirExists(dir: Dir, io: Io, subpath: []const u8) bool {
     const d = dir.openDir(io, subpath, .{}) catch return false;
     d.close(io);
     return true;
+}
+
+/// Resolve `subpath` to an absolute, symlink-free path. Returns null when the
+/// path cannot be resolved (e.g. it does not exist).
+///
+/// The returned slice is sentinel-terminated (`[:0]const u8`), matching the
+/// allocation made by `realPathFileAlloc`; free it as such.
+pub fn realPathAlloc(allocator: Allocator, dir: Dir, io: Io, subpath: []const u8) ?[:0]const u8 {
+    return dir.realPathFileAlloc(io, subpath, allocator) catch null;
 }
 
 // ==================== TESTS ====================
@@ -158,4 +226,43 @@ test "fileExists returns false for missing file" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     try testing.expect(!fileExists(tmp.dir, testing.io, "nope.txt"));
+}
+
+test "readFromDir reports WouldBlock for missing file" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    // Missing file fails at open, before any read. Callers still get the
+    // recoverable error rather than a crash.
+    try testing.expectError(error.WouldBlock, readFromDir(testing.allocator, tmp.dir, testing.io, "ghost.md"));
+}
+
+test "realPathAlloc resolves a file to an absolute path" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    try ensureDir(tmp.dir, testing.io, "notes");
+    try writeToDir(tmp.dir, testing.io, "notes/hi.md", "hi", null);
+
+    const abs = realPathAlloc(testing.allocator, tmp.dir, testing.io, "notes/hi.md") orelse
+        return error.TestUnexpectedResult;
+    defer testing.allocator.free(abs);
+
+    try testing.expect(std.fs.path.isAbsolute(abs));
+    try testing.expect(std.mem.endsWith(u8, abs, "notes/hi.md"));
+}
+
+test "realPathAlloc returns null for missing file" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try testing.expect(realPathAlloc(testing.allocator, tmp.dir, testing.io, "nope.md") == null);
+}
+
+test "hydrate is a no-op when file provider is unavailable" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    try writeToDir(tmp.dir, testing.io, "a.md", "x", null);
+    // Must not panic or hang; on non-macOS it is a hard no-op.
+    hydrate(testing.allocator, tmp.dir, testing.io, "a.md");
 }

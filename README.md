@@ -14,18 +14,24 @@ A CLI tool for managing the journaling process for coding projects. Works standa
 - **Full-text search** — case-insensitive search across all journal files
 - **MCP server** — JSON-RPC 2.0 transport for AI agent integration
 - **Atomic writes** — mtime conflict guard prevents data loss
-- **File-provider resilience** — graceful handling of iCloud-evicted/dataless files instead of crashes
+- **File-provider resilience** — graceful handling of iCloud-evicted/dataless files, with automatic `brctl download` hydration to recover content instead of failing
 
 ## Installation
 
 ```bash
 # Build and install to ~/.local/bin/ (plus man page to ~/.local/share/man/man1/)
-zig build install-local
-
-# Or just build
 zig build
-# Binary at ./zig-out/bin/devjournal, man page at ./zig-out/share/man/man1/devjournal.1
 ```
+
+A plain `zig build` copies the binary and man page to your local prefix and
+keeps the on-`PATH` binary in sync — no separate install step needed. The
+binary is also left at `./zig-out/bin/devjournal`.
+
+`zig build install-local` is an explicit alias for the same install step, and
+`zig build test` runs the test suite.
+
+Check the installed version (useful for spotting a stale binary) with
+`devjournal version`.
 
 Then read the man page with `man devjournal`.
 
@@ -57,6 +63,12 @@ devjournal session create "Build feature X"
 # Create an ADR
 devjournal adr create "Use Zig for CLI tool"
 
+# Write the ADR body (Context/Decision/Consequences)
+devjournal adr write 1 --context "Why we need this" --decision "Use Zig" --body "Faster builds"
+
+# Or edit just one section
+devjournal adr edit 1 --section decision --body "Use Zig for cross-compilation"
+
 # Search across all journal files
 devjournal search "feature X"
 
@@ -84,6 +96,9 @@ devjournal dashboard
 | `project summary`                               | Show activity summary                              |
 | `adr create <title>`                            | Create auto-numbered ADR                           |
 | `adr list`                                      | List all ADRs                                      |
+| `adr show <id>`                                 | Show an ADR's content                              |
+| `adr write <id> [--body <text>] [--context <text>] [--decision <text>]` | Replace Context/Decision(/Consequences) |
+| `adr edit <id> --section <context\|decision\|consequences> --body <text>` | Replace one section |
 | `note create <title> [tags...] [--body <text>]` | Create a tagged note (body from `--body` or stdin) |
 | `search <query>`                                | Full-text search across journal                    |
 | `dashboard`                                     | Cross-project overview                             |
@@ -115,7 +130,7 @@ Run as an MCP server for AI agent integration:
 devjournal --mcp
 ```
 
-Exposes 11 MCP tools (`devjournal_init`, `devjournal_backlog_list`, etc.) via JSON-RPC 2.0 over stdio.
+Exposes 26 MCP tools (`devjournal_init`, `devjournal_backlog_list`, `devjournal_adr_write`, etc.) via JSON-RPC 2.0 over stdio.
 
 ## Journal Structure
 

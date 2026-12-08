@@ -5,10 +5,26 @@ All notable changes to DevJournal will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-08
+
+### Added
+
+- **`zig build` now installs to `~/.local/bin` automatically.** The default install step copies the binary and man page to the user's local prefix (and re-signs the binary on macOS), so the binary on `PATH` stays in sync with the source without a separate `install-local` step. `zig build install-local` remains as an explicit alias for the same copy. Version is now easy to check staleness with `devjournal version` (currently 0.6.0).
+
+- **Automatic hydration of iCloud-evicted files.** When a read fails because a file's content is *dataless* (evicted by iCloud Drive or another file provider), `io.readFromDir` now resolves the file's real path and runs `brctl download <path>` to ask the file provider to materialize the content, then retries the read once. If the download succeeds the caller reads normally (no error, no manual `brctl download` step); if it fails — offline, non-CloudDocs path, or non-macOS — the read degrades to the existing friendly "stored in iCloud, not downloaded" message. Hydration is macOS-only (where `brctl` exists); `io.hydrate` exposes the same mechanism for callers that want to warm a path before reading.
+- **`adr write`, `adr edit`, and `adr show` for ADR bodies.** Previously `adr create` only stubbed the ADR file — there was no way to write the body content through the CLI, requiring a manual file edit. Now:
+  - `adr show <id>` prints an ADR's full content. The id accepts `1`, `001`, `ADR-1`, `ADR-001`, or `ADR-001.md`.
+  - `adr write <id> [--body <text>] [--context <text>] [--decision <text>]` replaces the Context/Decision(/Consequences) sections. Body text comes from `--body` or piped stdin. `--context`/`--decision` set those sections directly and `--body` fills Consequences.
+  - `adr edit <id> --section <context|decision|consequences> --body <text>` replaces just one named section, leaving the rest of the document untouched. Section name is case-insensitive.
+  - Both write paths honour the atomic write + mtime conflict guard. Three new MCP tools (`devjournal_adr_show`, `devjournal_adr_write`, `devjournal_adr_edit`) expose the same capability to agents.
+- **`--section`/`--body` parsing and stdin piping for ADR bodies** mirror `note create`'s conventions, so agents can pipe body text via stdin or pass it inline.
+- **Dataless-file hints in `search` and `dashboard`.** Tree-walking operations that can't stop at the first iCloud-evicted file now count dataless reads and surface a one-line `note: N file(s) skipped — stored in iCloud but not downloaded…` hint (text output; `dataless_skipped` field in JSON), so partial results are never silently incomplete.
 
 ### Fixed
 
+- **Stack-trace spam on `error.Unexpected` from unmapped errnos (e.g. `EDEADLK`).** `std.posix.unexpectedErrno` unconditionally dumps a stack trace in debug builds before returning `error.Unexpected`, so even code that recovered gracefully (like `io.readFromDir`'s iCloud-evicted-file handling) still spammed stderr with a scary trace. A root `std_options.unexpected_error_tracing = false` declaration now suppresses the noise; `io.readFromDir` also maps all non-`OutOfMemory` read errors to the recoverable `error.WouldBlock` instead of leaking `error.Unexpected` to callers.
+- **`adr edit --section` was case-sensitive and failed on `## Consequences`.** `replaceSection` built the heading search string verbatim from the user's input (`## consequences`) which didn't match the document's actual `## Consequences` heading. The section name is now normalized (first letter capitalized, rest lowercased) to match heading conventions.
+- **`devjournal init` created `adr/` and `notes/` at the project root instead of under the journal.** `cmdInit` only created `daily/` and `sessions/` under `journal_path`, but `adr create`/`list`/`write` and `note create` read/write under `{journal}/adr/` and `{journal}/notes/`. `init` (and the `devjournal_project_create` MCP tool) now create all four subdirectories in the correct location, matching where the adr/note commands look.
 - **`backlog add` panicked (index out of bounds) when `backlog.md` had no trailing newline.** `insertAfterLastOpenItem` assumed every line was followed by `\n` and computed an insertion position one past the end of the file (e.g. `index 431, len 430`) when the last open item was the final, newline-less line. Positions are now tracked explicitly and the missing newline is added, so `backlog add` works on files without a trailing newline (the same applies to the `devjournal_backlog_add` MCP tool).
 
 ## [0.5.1] - 2026-12-07

@@ -6,7 +6,18 @@ const core = @import("core");
 const io_mod = @import("io");
 const mcp = @import("mcp");
 
-const VERSION = "0.5.1";
+const VERSION = "0.6.0";
+
+/// Suppress `std.posix.unexpectedErrno`'s "unexpected errno" + stack-trace dump.
+///
+/// The dump is unconditional (debug builds print it *before* returning
+/// `error.Unexpected`), so even code that recovers gracefully — like
+/// `io.readFromDir` mapping unmapped errnos from iCloud-evicted dataless files
+/// (e.g. EDEADLK=11) to a friendly error — still spams stderr with a scary
+/// stack trace. We handle these errors ourselves, so the trace is pure noise.
+pub const std_options: std.Options = .{
+    .unexpected_error_tracing = false,
+};
 
 /// Seconds east of UTC applied to all timestamps (0 when --utc is given).
 var utc_offset_secs: i64 = 0;
@@ -129,6 +140,12 @@ fn printUsage(io: Io) !void {
         \\  adr <subcommand>            Architecture Decision Records
         \\    create <title>            Create a new ADR (auto-numbered)
         \\    list                      List all ADRs
+        \\    show <id>                 Show an ADR's content
+        \\    write <id> [--body <text>] [--context <text>] [--decision <text>]
+        \\                          Replace ADR Context/Decision(/Consequences)
+        \\    edit <id> --section <context|decision|consequences> --body <text>
+        \\                          Replace one section of an ADR body
+        \\    (body text also accepted on stdin when --body is omitted)
         \\  note <subcommand>           Generic notes
         \\    create <title> [tags...] [--body <text>]
         \\                          Create a tagged note (body from --body or stdin)
@@ -221,6 +238,8 @@ fn cmdInit(allocator: Allocator, io: Io, env: std.process.Environ, args: []const
     try io_mod.ensureDir(journal_dir, io, journal_path);
     try io_mod.ensureDir(journal_dir, io, try allocator.print("{s}/daily", .{journal_path}));
     try io_mod.ensureDir(journal_dir, io, try allocator.print("{s}/sessions", .{journal_path}));
+    try io_mod.ensureDir(journal_dir, io, try allocator.print("{s}/adr", .{journal_path}));
+    try io_mod.ensureDir(journal_dir, io, try allocator.print("{s}/notes", .{journal_path}));
 
     // Create overview.md
     const overview = try core.project.buildOverview(allocator, project_name, null, null, null, "active");
@@ -868,6 +887,8 @@ fn cmdDashboard(allocator: Allocator, io: Io, json_output: bool) !void {
     var w = Io.File.writer(.stdout(), io, &buf);
     const out = &w.interface;
 
+    var dataless_count: usize = 0;
+
     if (!json_output) {
         try out.writeAll("--- Dashboard ---\n");
     }
@@ -885,7 +906,9 @@ fn cmdDashboard(allocator: Allocator, io: Io, json_output: bool) !void {
                 }
             }
         } else |_| {}
-    } else |_| {}
+    } else |err| {
+        if (err == error.WouldBlock) dataless_count += 1;
+    }
 
     // Count backlog items
     var open_count: usize = 0;
@@ -898,7 +921,9 @@ fn cmdDashboard(allocator: Allocator, io: Io, json_output: bool) !void {
                 if (item.checked) done_count += 1 else open_count += 1;
             }
         } else |_| {}
-    } else |_| {}
+    } else |err| {
+        if (err == error.WouldBlock) dataless_count += 1;
+    }
 
     // Count daily entries
     var entry_count: usize = 0;
@@ -910,18 +935,24 @@ fn cmdDashboard(allocator: Allocator, io: Io, json_output: bool) !void {
             defer allocator.free(entries);
             entry_count = entries.len;
         } else |_| {}
-    } else |_| {}
+    } else |err| {
+        if (err == error.WouldBlock) dataless_count += 1;
+    }
 
     if (json_output) {
-        try out.print("{{\"has_overview\":{s},\"backlog\":{{\"open\":{d},\"done\":{d}}},\"today_entries\":{d}}}\n", .{
+        try out.print("{{\"has_overview\":{s},\"backlog\":{{\"open\":{d},\"done\":{d}}},\"today_entries\":{d},\"dataless_skipped\":{d}}}\n", .{
             if (has_overview) "true" else "false",
             open_count,
             done_count,
             entry_count,
+            dataless_count,
         });
     } else {
         try out.print("Backlog: {d} open, {d} done\n", .{ open_count, done_count });
         try out.print("Today's entries: {d}\n", .{entry_count});
+        if (dataless_count > 0) {
+            try out.print("note: {d} file(s) skipped — stored in iCloud but not downloaded. Run 'brctl download' on the journal directory and re-run.\n", .{dataless_count});
+        }
     }
     try out.flush();
 }
@@ -1204,7 +1235,7 @@ fn cmdProjectSummary(allocator: Allocator, io: Io, json_output: bool) !void {
 
 fn cmdAdr(allocator: Allocator, io: Io, args: []const []const u8, json_output: bool) !void {
     if (args.len == 0) {
-        try printError(io, "adr", "missing subcommand (create, list)");
+        try printError(io, "adr", "missing subcommand (create, list, show, write, edit)");
         return;
     }
 
@@ -1218,9 +1249,236 @@ fn cmdAdr(allocator: Allocator, io: Io, args: []const []const u8, json_output: b
         try cmdAdrCreate(allocator, io, args[1], json_output);
     } else if (std.mem.eql(u8, sub, "list")) {
         try cmdAdrList(allocator, io, json_output);
+    } else if (std.mem.eql(u8, sub, "show")) {
+        if (args.len < 2) {
+            try printError(io, "adr show", "missing id");
+            return;
+        }
+        try cmdAdrShow(allocator, io, args[1], json_output);
+    } else if (std.mem.eql(u8, sub, "write")) {
+        try cmdAdrWrite(allocator, io, args[1..], json_output);
+    } else if (std.mem.eql(u8, sub, "edit")) {
+        try cmdAdrEdit(allocator, io, args[1..], json_output);
     } else {
         try printError(io, "adr", "unknown subcommand");
     }
+}
+
+/// Resolve an ADR id ("1", "001", "ADR-1", "ADR-001", or "ADR-001.md") to
+/// its file path under the journal's adr/ directory. Returns null when the id
+/// is not a plausible ADR identifier.
+fn adrPath(allocator: Allocator, io: Io, id: []const u8) !?[]const u8 {
+    const num = core.adr.parseIdNumber(id) orelse return null;
+    var fname_buf: [12]u8 = undefined;
+    const fname = core.adr.formatFilename(num, &fname_buf);
+    return try allocator.print("{s}/adr/{s}", .{ resolveJournalRoot(allocator, io), fname });
+}
+
+fn cmdAdrShow(allocator: Allocator, io: Io, id: []const u8, json_output: bool) !void {
+    const path = (try adrPath(allocator, io, id)) orelse {
+        try printError(io, "adr show", "invalid ADR id (use a number like 1 or ADR-001)");
+        return;
+    };
+    defer allocator.free(path);
+
+    const read = io_mod.readFromDir(allocator, Io.Dir.cwd(), io, path) catch {
+        try printError(io, "adr show", "ADR not found");
+        return;
+    };
+    defer read.deinit();
+
+    var buf: [65536]u8 = undefined;
+    var w = Io.File.writer(.stdout(), io, &buf);
+    const out = &w.interface;
+    if (json_output) {
+        const content_json = try mcp.quoteString(allocator, read.content);
+        defer allocator.free(content_json);
+        try out.print("{{\"status\":\"ok\",\"content\":{s}}}\n", .{content_json});
+    } else {
+        try out.print("{s}", .{read.content});
+        if (!std.mem.endsWith(u8, read.content, "\n")) try out.writeAll("\n");
+    }
+    try out.flush();
+}
+
+/// Shared body-writing logic for `adr write` and `adr edit`.
+/// `body` is the new text; `section` selects a single section to replace
+/// (null = full Context/Decision/Consequences rewrite).
+fn adrWriteBody(
+    allocator: Allocator,
+    io: Io,
+    id: []const u8,
+    section: ?[]const u8,
+    body: []const u8,
+    context: ?[]const u8,
+    decision: ?[]const u8,
+    json_output: bool,
+) !void {
+    const path = (try adrPath(allocator, io, id)) orelse {
+        try printError(io, "adr write", "invalid ADR id (use a number like 1 or ADR-001)");
+        return;
+    };
+    defer allocator.free(path);
+
+    const read = io_mod.readFromDir(allocator, Io.Dir.cwd(), io, path) catch {
+        try printError(io, "adr write", "ADR not found");
+        return;
+    };
+    defer read.deinit();
+
+    const new_content = if (section) |s| blk: {
+        break :blk (try core.adr.replaceSection(allocator, read.content, s, body)) orelse {
+            try printError(io, "adr write", "section heading not found in ADR");
+            return;
+        };
+    } else blk: {
+        break :blk (try core.adr.replaceSections(
+            allocator,
+            read.content,
+            context orelse "(TODO: describe the context)",
+            decision orelse "(TODO: describe the decision)",
+            body,
+        )) orelse {
+            try printError(io, "adr write", "not an ADR body (missing Context/Decision headings)");
+            return;
+        };
+    };
+    defer allocator.free(new_content);
+
+    io_mod.writeToDir(Io.Dir.cwd(), io, path, new_content, read.mtime) catch |err| {
+        if (err == error.MtimeConflict) {
+            try printError(io, "adr write", "file changed since read; retry");
+            return;
+        }
+        return err;
+    };
+
+    var buf: [1024]u8 = undefined;
+    var w = Io.File.writer(.stdout(), io, &buf);
+    const out = &w.interface;
+    if (json_output) {
+        const path_json = try mcp.quoteString(allocator, path);
+        defer allocator.free(path_json);
+        try out.print("{{\"status\":\"ok\",\"path\":{s}}}\n", .{path_json});
+    } else {
+        try out.print("Updated: {s}\n", .{path});
+    }
+    try out.flush();
+}
+
+/// `adr write <id> [--body <text>] [--context <text>] [--decision <text>]`
+/// Replaces the ADR's Context/Decision(/Consequences) sections. Body text
+/// comes from --body, else piped stdin. --context/--decision override those
+/// sections individually; --body then fills Consequences.
+fn cmdAdrWrite(allocator: Allocator, io: Io, args: []const []const u8, json_output: bool) !void {
+    var id: ?[]const u8 = null;
+    var body: ?[]const u8 = null;
+    var context: ?[]const u8 = null;
+    var decision: ?[]const u8 = null;
+
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        if (std.mem.eql(u8, arg, "--body") or std.mem.eql(u8, arg, "--context") or std.mem.eql(u8, arg, "--decision")) {
+            i += 1;
+            if (i >= args.len) {
+                try printError(io, "adr write", "flag requires a value");
+                return;
+            }
+            const val = args[i];
+            if (std.mem.eql(u8, arg, "--body")) body = val else if (std.mem.eql(u8, arg, "--context")) context = val else decision = val;
+        } else if (std.mem.startsWith(u8, arg, "--body=")) {
+            body = arg["--body=".len..];
+        } else if (std.mem.startsWith(u8, arg, "--context=")) {
+            context = arg["--context=".len..];
+        } else if (std.mem.startsWith(u8, arg, "--decision=")) {
+            decision = arg["--decision=".len..];
+        } else if (std.mem.startsWith(u8, arg, "--")) {
+            try printError(io, "adr write", "unknown flag");
+            return;
+        } else if (id == null) {
+            id = arg;
+        } else {
+            try printError(io, "adr write", "unexpected argument");
+            return;
+        }
+    }
+
+    const the_id = id orelse {
+        try printError(io, "adr write", "missing id");
+        return;
+    };
+
+    // Body comes from --body, else piped stdin, else the section overrides.
+    var stdin_content: ?[]const u8 = null;
+    defer if (stdin_content) |s| allocator.free(s);
+    if (body == null) {
+        stdin_content = readStdinIfPiped(allocator, io);
+    }
+    const body_text = body orelse stdin_content orelse "";
+
+    try adrWriteBody(allocator, io, the_id, null, body_text, context, decision, json_output);
+}
+
+/// `adr edit <id> --section <context|decision|consequences> --body <text>`
+/// Replaces just one section of an ADR body.
+fn cmdAdrEdit(allocator: Allocator, io: Io, args: []const []const u8, json_output: bool) !void {
+    var id: ?[]const u8 = null;
+    var section: ?[]const u8 = null;
+    var body: ?[]const u8 = null;
+
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        if (std.mem.eql(u8, arg, "--section")) {
+            i += 1;
+            if (i >= args.len) {
+                try printError(io, "adr edit", "--section requires a value");
+                return;
+            }
+            section = args[i];
+        } else if (std.mem.startsWith(u8, arg, "--section=")) {
+            section = arg["--section=".len..];
+        } else if (std.mem.eql(u8, arg, "--body")) {
+            i += 1;
+            if (i >= args.len) {
+                try printError(io, "adr edit", "--body requires a value");
+                return;
+            }
+            body = args[i];
+        } else if (std.mem.startsWith(u8, arg, "--body=")) {
+            body = arg["--body=".len..];
+        } else if (std.mem.startsWith(u8, arg, "--")) {
+            try printError(io, "adr edit", "unknown flag");
+            return;
+        } else if (id == null) {
+            id = arg;
+        } else {
+            try printError(io, "adr edit", "unexpected argument");
+            return;
+        }
+    }
+
+    const the_id = id orelse {
+        try printError(io, "adr edit", "missing id");
+        return;
+    };
+    const the_section = section orelse {
+        try printError(io, "adr edit", "missing --section (context, decision, or consequences)");
+        return;
+    };
+
+    var stdin_content: ?[]const u8 = null;
+    defer if (stdin_content) |s| allocator.free(s);
+    if (body == null) {
+        stdin_content = readStdinIfPiped(allocator, io);
+    }
+    const body_text = body orelse stdin_content orelse {
+        try printError(io, "adr edit", "missing --body (or pipe text on stdin)");
+        return;
+    };
+
+    try adrWriteBody(allocator, io, the_id, the_section, body_text, null, null, json_output);
 }
 
 fn cmdAdrCreate(allocator: Allocator, io: Io, title: []const u8, json_output: bool) !void {
@@ -1496,8 +1754,9 @@ fn cmdSearch(allocator: Allocator, io: Io, args: []const []const u8, json_output
         }
         all_matches.deinit(allocator);
     }
+    var dataless_count: usize = 0;
 
-    try searchDir(allocator, io, journal_root, query, &all_matches);
+    try searchDir(allocator, io, journal_root, query, &all_matches, &dataless_count);
 
     var buf: [8192]u8 = undefined;
     var w = Io.File.writer(.stdout(), io, &buf);
@@ -1520,11 +1779,14 @@ fn cmdSearch(allocator: Allocator, io: Io, args: []const []const u8, json_output
                 try out.print("{s}:{d}: {s}\n", .{ m.file, m.line_number, m.line });
             }
         }
+        if (dataless_count > 0) {
+            try out.print("note: {d} file(s) skipped — stored in iCloud but not downloaded. Run 'brctl download' on the journal directory and re-run.\n", .{dataless_count});
+        }
     }
     try out.flush();
 }
 
-fn searchDir(allocator: Allocator, io: Io, dir_path: []const u8, query: []const u8, results: *std.ArrayListUnmanaged(core.search.Match)) !void {
+fn searchDir(allocator: Allocator, io: Io, dir_path: []const u8, query: []const u8, results: *std.ArrayListUnmanaged(core.search.Match), dataless_count: *usize) !void {
     var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch return;
     defer dir.close(io);
 
@@ -1534,9 +1796,12 @@ fn searchDir(allocator: Allocator, io: Io, dir_path: []const u8, query: []const 
         defer allocator.free(full_path);
 
         if (entry.kind == .directory) {
-            try searchDir(allocator, io, full_path, query, results);
+            try searchDir(allocator, io, full_path, query, results, dataless_count);
         } else if (std.mem.endsWith(u8, entry.name, ".md")) {
-            const read = io_mod.readFromDir(allocator, Io.Dir.cwd(), io, full_path) catch continue;
+            const read = io_mod.readFromDir(allocator, Io.Dir.cwd(), io, full_path) catch |err| {
+                if (err == error.WouldBlock) dataless_count.* += 1;
+                continue;
+            };
             defer read.deinit();
 
             const matches = core.search.searchContent(allocator, read.content, query, full_path) catch continue;
@@ -1636,7 +1901,7 @@ fn handleMcpRequest(allocator: Allocator, io: Io, request: mcp.Request, tools: *
     return mcp.buildErrorResponse(allocator, request.id, -32601, "Method not found");
 }
 
-const TOOLS_COUNT = 23;
+const TOOLS_COUNT = 26;
 
 fn getTools() [TOOLS_COUNT]mcp.Tool {
     return [_]mcp.Tool{
@@ -1744,6 +2009,21 @@ fn getTools() [TOOLS_COUNT]mcp.Tool {
             .name = "devjournal_adr_create",
             .description = "Create a new Architecture Decision Record (auto-numbered)",
             .input_schema_json = "{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\",\"description\":\"ADR title\"}},\"required\":[\"title\"]}",
+        },
+        .{
+            .name = "devjournal_adr_show",
+            .description = "Show an ADR's full content",
+            .input_schema_json = "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"description\":\"ADR id or filename (e.g. 1, ADR-001)\"}},\"required\":[\"id\"]}",
+        },
+        .{
+            .name = "devjournal_adr_write",
+            .description = "Replace the Context/Decision(/Consequences) sections of an ADR body",
+            .input_schema_json = "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"description\":\"ADR id or filename\"},\"context\":{\"type\":\"string\",\"description\":\"New Context section body\"},\"decision\":{\"type\":\"string\",\"description\":\"New Decision section body\"},\"consequences\":{\"type\":\"string\",\"description\":\"New Consequences section body (optional)\"}},\"required\":[\"id\"]}",
+        },
+        .{
+            .name = "devjournal_adr_edit",
+            .description = "Replace one named section of an ADR body",
+            .input_schema_json = "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"description\":\"ADR id or filename\"},\"section\":{\"type\":\"string\",\"description\":\"Section name: context, decision, or consequences\"},\"body\":{\"type\":\"string\",\"description\":\"New section body\"}},\"required\":[\"id\",\"section\",\"body\"]}",
         },
         .{
             .name = "devjournal_dashboard",
@@ -1995,6 +2275,88 @@ fn dispatchTool(allocator: Allocator, io: Io, tool_name: []const u8, args_json: 
         return try allocator.print("Created ADR-{d:0>3}: {s}", .{ next_num, title });
     }
 
+    if (std.mem.eql(u8, tool_name, "devjournal_adr_show")) {
+        const id = try mcp.extractString(allocator, args_json, "id") orelse
+            return allocator.dupe(u8, "Missing id parameter");
+        defer allocator.free(id);
+
+        const path = (try adrPath(allocator, io, id)) orelse
+            return allocator.dupe(u8, "Invalid ADR id");
+        defer allocator.free(path);
+
+        const read = io_mod.readFromDir(allocator, Io.Dir.cwd(), io, path) catch
+            return allocator.dupe(u8, "ADR not found");
+        defer read.deinit();
+
+        return try allocator.dupe(u8, read.content);
+    }
+
+    if (std.mem.eql(u8, tool_name, "devjournal_adr_write")) {
+        const id = try mcp.extractString(allocator, args_json, "id") orelse
+            return allocator.dupe(u8, "Missing id parameter");
+        defer allocator.free(id);
+
+        const context = try mcp.extractString(allocator, args_json, "context");
+        defer if (context) |c| allocator.free(c);
+        const decision = try mcp.extractString(allocator, args_json, "decision");
+        defer if (decision) |d| allocator.free(d);
+        const consequences = try mcp.extractString(allocator, args_json, "consequences");
+        defer if (consequences) |c| allocator.free(c);
+
+        const path = (try adrPath(allocator, io, id)) orelse
+            return allocator.dupe(u8, "Invalid ADR id");
+        defer allocator.free(path);
+
+        const read = io_mod.readFromDir(allocator, Io.Dir.cwd(), io, path) catch
+            return allocator.dupe(u8, "ADR not found");
+        defer read.deinit();
+
+        const new_content = (try core.adr.replaceSections(
+            allocator,
+            read.content,
+            context orelse "(TODO: describe the context)",
+            decision orelse "(TODO: describe the decision)",
+            consequences,
+        )) orelse return allocator.dupe(u8, "Not an ADR body (missing Context/Decision headings)");
+        defer allocator.free(new_content);
+
+        io_mod.writeToDir(Io.Dir.cwd(), io, path, new_content, read.mtime) catch |err| {
+            if (err == error.MtimeConflict) return allocator.dupe(u8, "File changed since read; retry");
+            return err;
+        };
+        return try allocator.print("Updated: {s}", .{path});
+    }
+
+    if (std.mem.eql(u8, tool_name, "devjournal_adr_edit")) {
+        const id = try mcp.extractString(allocator, args_json, "id") orelse
+            return allocator.dupe(u8, "Missing id parameter");
+        defer allocator.free(id);
+        const section = try mcp.extractString(allocator, args_json, "section") orelse
+            return allocator.dupe(u8, "Missing section parameter");
+        defer allocator.free(section);
+        const body = try mcp.extractString(allocator, args_json, "body") orelse
+            return allocator.dupe(u8, "Missing body parameter");
+        defer allocator.free(body);
+
+        const path = (try adrPath(allocator, io, id)) orelse
+            return allocator.dupe(u8, "Invalid ADR id");
+        defer allocator.free(path);
+
+        const read = io_mod.readFromDir(allocator, Io.Dir.cwd(), io, path) catch
+            return allocator.dupe(u8, "ADR not found");
+        defer read.deinit();
+
+        const new_content = (try core.adr.replaceSection(allocator, read.content, section, body)) orelse
+            return allocator.dupe(u8, "Section heading not found in ADR");
+        defer allocator.free(new_content);
+
+        io_mod.writeToDir(Io.Dir.cwd(), io, path, new_content, read.mtime) catch |err| {
+            if (err == error.MtimeConflict) return allocator.dupe(u8, "File changed since read; retry");
+            return err;
+        };
+        return try allocator.print("Updated: {s}", .{path});
+    }
+
     if (std.mem.eql(u8, tool_name, "devjournal_search")) {
         const query = try mcp.extractString(allocator, args_json, "query") orelse
             return allocator.dupe(u8, "Missing query parameter");
@@ -2008,8 +2370,9 @@ fn dispatchTool(allocator: Allocator, io: Io, tool_name: []const u8, args_json: 
             }
             all_matches.deinit(allocator);
         }
+        var dataless_count: usize = 0;
 
-        try searchDir(allocator, io, journal, query, &all_matches);
+        try searchDir(allocator, io, journal, query, &all_matches, &dataless_count);
 
         var buf = std.ArrayList(u8).empty;
         for (all_matches.items) |m| {
@@ -2018,6 +2381,9 @@ fn dispatchTool(allocator: Allocator, io: Io, tool_name: []const u8, args_json: 
 
         if (all_matches.items.len == 0) {
             return try allocator.print("No matches for \"{s}\"", .{query});
+        }
+        if (dataless_count > 0) {
+            try buf.print(allocator, "note: {d} file(s) skipped — stored in iCloud but not downloaded.\n", .{dataless_count});
         }
         return try buf.toOwnedSlice(allocator);
     }
@@ -2062,6 +2428,10 @@ fn dispatchTool(allocator: Allocator, io: Io, tool_name: []const u8, args_json: 
         const project_dir = try allocator.print("{s}/{s}", .{ journal, project });
         defer allocator.free(project_dir);
         io_mod.ensureDir(Io.Dir.cwd(), io, project_dir) catch {};
+        io_mod.ensureDir(Io.Dir.cwd(), io, try allocator.print("{s}/daily", .{project_dir})) catch {};
+        io_mod.ensureDir(Io.Dir.cwd(), io, try allocator.print("{s}/sessions", .{project_dir})) catch {};
+        io_mod.ensureDir(Io.Dir.cwd(), io, try allocator.print("{s}/adr", .{project_dir})) catch {};
+        io_mod.ensureDir(Io.Dir.cwd(), io, try allocator.print("{s}/notes", .{project_dir})) catch {};
 
         const overview = try core.project.buildOverview(allocator, project, description, repo, if (tech) |t| &[_][]const u8{t} else null, "active");
         defer allocator.free(overview);

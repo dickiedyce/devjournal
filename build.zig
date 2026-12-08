@@ -38,11 +38,6 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(exe);
 
-    // Install man page to zig-out/share/man/man1/
-    b.getInstallStep().dependOn(
-        &b.addInstallFile(b.path("docs/devjournal.1"), "share/man/man1/devjournal.1").step,
-    );
-
     // Run step
     const run_step = b.step("run", "Run devjournal");
     const run_cmd = b.addRunArtifact(exe);
@@ -50,7 +45,15 @@ pub fn build(b: *std.Build) void {
     run_cmd.step.dependOn(b.getInstallStep());
     run_cmd.addPassthruArgs();
 
-    // Install step: copy binary to ~/.local/bin/
+    // Install man page to zig-out/share/man/man1/
+    b.getInstallStep().dependOn(
+        &b.addInstallFile(b.path("docs/devjournal.1"), "share/man/man1/devjournal.1").step,
+    );
+
+    // Copy binary + man page to the user's local prefix (~/.local/bin), so a
+    // plain `zig build` keeps the binary on PATH up to date (no separate
+    // install step needed). Reuses the same shell install command that
+    // `install-local` exposes.
     const install_cmd = b.addSystemCommand(&.{
         "sh", "-c",
         \\mkdir -p "$HOME/.local/bin" "$HOME/.local/share/man/man1" && cp -f "$1" "$HOME/.local/bin/devjournal" && codesign --sign - --force "$HOME/.local/bin/devjournal" 2>/dev/null; cp -f "$2" "$HOME/.local/share/man/man1/devjournal.1"; echo "Installed to $HOME/.local/bin/devjournal (man page: $HOME/.local/share/man/man1/devjournal.1)"
@@ -60,6 +63,10 @@ pub fn build(b: *std.Build) void {
     install_cmd.addArtifactArg(exe); // $1 = binary path
     install_cmd.addFileArg(b.path("docs/devjournal.1")); // $2 = man page path
     install_cmd.step.dependOn(&exe.step);
+    // Hook the copy into the default install step so `zig build` runs it.
+    b.getInstallStep().dependOn(&install_cmd.step);
+
+    // Explicit alias: `zig build install-local` still works (does the same copy).
     const install_top = b.step("install-local", "Install devjournal to ~/.local/bin/");
     install_top.dependOn(&install_cmd.step);
 

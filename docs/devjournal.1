@@ -108,6 +108,15 @@ Create a new ADR (auto-numbered, with frontmatter).
 .TP
 .B adr list
 List all ADRs.
+.TP
+.B adr show \fIid\fB
+Show an ADR's content. The id may be a number, an unpadded/padded number, or a filename (e.g. 1, 001, ADR-1, ADR-001.md).
+.TP
+.B adr write \fIid\fB [\-\-body \fItext\fB] [\-\-context \fItext\fB] [\-\-decision \fItext\fB]
+Replace the Context/Decision/Consequences sections of an ADR body. Body text comes from \-\-body or stdin. With \-\-context/\-\-decision, those sections are set directly and \-\-body fills Consequences.
+.TP
+.B adr edit \fIid\fB \-\-section \fIcontext|decision|consequences\fB \-\-body \fItext\fB
+Replace a single named section of an ADR body, leaving the rest untouched.
 .SS note
 Generic notes.
 .TP
@@ -199,7 +208,7 @@ from global config \(-> \fI{vault_root}/Projects/{name}/\fR
 .SH MCP SERVER
 Run
 .B devjournal \-\-mcp
-to expose 11 MCP tools
+to expose 26 MCP tools
 .RB ( devjournal_init ,
 .BR devjournal_backlog_list ,
 etc.) via JSON-RPC 2.0 over stdio, for AI agent integration.
@@ -229,6 +238,8 @@ Create a session note and an ADR:
 .nf
 devjournal session create "Build feature X"
 devjournal adr create "Use Zig for CLI tool"
+devjournal adr write 1 \-\-context "Why we need this" \-\-decision "Use Zig" \-\-body "Faster builds"
+devjournal adr edit 1 \-\-section decision \-\-body "Use Zig for cross-compilation"
 .fi
 .RE
 .PP
