@@ -13,6 +13,12 @@ pub const Config = struct {
         repo: ?[]const u8 = null,
         tech: ?[]const []const u8 = null,
         status: ?[]const u8 = null,
+        /// Project kind (e.g. "cli", "macos", "web")
+        kind: ?[]const u8 = null,
+        /// Repo-relative path to the project's real icon (.png/.svg)
+        icon: ?[]const u8 = null,
+        /// Cached GitHub visibility: "public" | "private" | "local"
+        vis: ?[]const u8 = null,
     };
 
     pub fn deinit(self: *const Config, allocator: Allocator) void {
@@ -25,6 +31,9 @@ pub const Config = struct {
                 allocator.free(t);
             }
             if (meta.status) |s| allocator.free(s);
+            if (meta.kind) |k| allocator.free(k);
+            if (meta.icon) |i| allocator.free(i);
+            if (meta.vis) |v| allocator.free(v);
         }
     }
 };
@@ -43,11 +52,17 @@ pub const ParseError = error{
 ///   repo = "owner/repo"
 ///   tech = ["a", "b"]
 ///   status = "active"
+///   kind = "cli"
+///   icon = "docs/icon.svg"
+///   vis = "public"
 pub fn parse(allocator: Allocator, input: []const u8) ParseError!Config {
     var journal_path: ?[]const u8 = null;
     var description: ?[]const u8 = null;
     var repo: ?[]const u8 = null;
     var status: ?[]const u8 = null;
+    var kind: ?[]const u8 = null;
+    var icon: ?[]const u8 = null;
+    var vis: ?[]const u8 = null;
     var tech_items = std.ArrayListUnmanaged([]const u8).empty;
 
     errdefer {
@@ -55,6 +70,9 @@ pub fn parse(allocator: Allocator, input: []const u8) ParseError!Config {
         if (description) |d| allocator.free(d);
         if (repo) |r| allocator.free(r);
         if (status) |s| allocator.free(s);
+        if (kind) |k| allocator.free(k);
+        if (icon) |i| allocator.free(i);
+        if (vis) |v| allocator.free(v);
         for (tech_items.items) |item| allocator.free(item);
         tech_items.deinit(allocator);
     }
@@ -93,6 +111,12 @@ pub fn parse(allocator: Allocator, input: []const u8) ParseError!Config {
                     status = try allocator.dupe(u8, parseTomlString(val_raw));
                 } else if (std.mem.eql(u8, key, "tech")) {
                     try parseTomlStringArray(allocator, &tech_items, val_raw);
+                } else if (std.mem.eql(u8, key, "kind")) {
+                    kind = try allocator.dupe(u8, parseTomlString(val_raw));
+                } else if (std.mem.eql(u8, key, "icon")) {
+                    icon = try allocator.dupe(u8, parseTomlString(val_raw));
+                } else if (std.mem.eql(u8, key, "vis")) {
+                    vis = try allocator.dupe(u8, parseTomlString(val_raw));
                 }
             }
         }
@@ -100,12 +124,15 @@ pub fn parse(allocator: Allocator, input: []const u8) ParseError!Config {
 
     const path = journal_path orelse return error.MissingJournalPath;
 
-    const meta = if (description != null or repo != null or status != null or tech_items.items.len > 0)
+    const meta = if (description != null or repo != null or status != null or tech_items.items.len > 0 or kind != null or icon != null or vis != null)
         Config.ProjectMeta{
             .description = description,
             .repo = repo,
             .tech = if (tech_items.items.len > 0) try tech_items.toOwnedSlice(allocator) else null,
             .status = status,
+            .kind = kind,
+            .icon = icon,
+            .vis = vis,
         }
     else
         null;
@@ -161,6 +188,9 @@ test "parse config with project_meta" {
         \\repo = "dd/DevJournal"
         \\tech = ["Zig", "Shell"]
         \\status = "active"
+        \\kind = "cli"
+        \\icon = "docs/icon.svg"
+        \\vis = "public"
     ;
     const config = try parse(testing.allocator, input);
     defer config.deinit(testing.allocator);
@@ -173,6 +203,27 @@ test "parse config with project_meta" {
     try testing.expectEqual(@as(usize, 2), tech.len);
     try testing.expectEqualStrings("Zig", tech[0]);
     try testing.expectEqualStrings("Shell", tech[1]);
+    try testing.expectEqualStrings("cli", meta.kind.?);
+    try testing.expectEqualStrings("docs/icon.svg", meta.icon.?);
+    try testing.expectEqualStrings("public", meta.vis.?);
+}
+
+test "parse project_meta kind/icon/vis" {
+    const input =
+        \\journal = "/path/to/journal"
+        \\
+        \\[project_meta]
+        \\description = "CLI tool"
+        \\kind = "cli"
+        \\icon = "docs/icon.svg"
+        \\vis = "public"
+    ;
+    const config = try parse(testing.allocator, input);
+    defer config.deinit(testing.allocator);
+    const meta = config.project_meta.?;
+    try testing.expectEqualStrings("cli", meta.kind.?);
+    try testing.expectEqualStrings("docs/icon.svg", meta.icon.?);
+    try testing.expectEqualStrings("public", meta.vis.?);
 }
 
 test "parse config with single quotes" {
@@ -214,6 +265,9 @@ test "serialize config to TOML string" {
             .repo = "owner/repo",
             .tech = null,
             .status = "active",
+            .kind = "cli",
+            .icon = "docs/icon.svg",
+            .vis = "public",
         },
     };
 
@@ -227,6 +281,39 @@ test "serialize config to TOML string" {
         \\description = "A tool"
         \\repo = "owner/repo"
         \\status = "active"
+        \\kind = "cli"
+        \\icon = "docs/icon.svg"
+        \\vis = "public"
+        \\
+    ;
+    try testing.expectEqualStrings(expected, result);
+}
+
+test "serialize config with kind/icon/vis" {
+    const config = Config{
+        .journal_path = "../vault/journal",
+        .project_meta = Config.ProjectMeta{
+            .description = null,
+            .repo = null,
+            .tech = null,
+            .status = "active",
+            .kind = "cli",
+            .icon = "docs/icon.svg",
+            .vis = "public",
+        },
+    };
+
+    const result = try serialize(testing.allocator, config);
+    defer testing.allocator.free(result);
+
+    const expected =
+        \\journal = "../vault/journal"
+        \\
+        \\[project_meta]
+        \\status = "active"
+        \\kind = "cli"
+        \\icon = "docs/icon.svg"
+        \\vis = "public"
         \\
     ;
     try testing.expectEqualStrings(expected, result);
@@ -251,6 +338,9 @@ pub fn serialize(allocator: Allocator, config: Config) Allocator.Error![]const u
             try buf.appendSlice(allocator, "]\n");
         }
         if (meta.status) |s| try buf.print(allocator, "status = \"{s}\"\n", .{s});
+        if (meta.kind) |k| try buf.print(allocator, "kind = \"{s}\"\n", .{k});
+        if (meta.icon) |i| try buf.print(allocator, "icon = \"{s}\"\n", .{i});
+        if (meta.vis) |v| try buf.print(allocator, "vis = \"{s}\"\n", .{v});
     }
 
     return try buf.toOwnedSlice(allocator);

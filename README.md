@@ -161,6 +161,9 @@ description = "My project"
 repo = "owner/repo"
 tech = ["Zig", "Shell"]
 status = "active"
+kind = "cli"          # cli | macos | web | lib | util | doc | hw | game
+icon = "docs/icon.svg" # repo-relative .png/.svg; omit for the generic glyph
+vis = "public"         # public | private | local (cached GitHub visibility)
 ```
 
 ### Global: `~/.config/devjournal/config.toml`

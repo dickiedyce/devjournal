@@ -5,6 +5,18 @@ All notable changes to DevJournal will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.7.0] - 2026-12-11
+
+### Added
+
+- **`kind`, `icon`, and `vis` in `[project_meta]`.** The per-project config now carries the full project identity alongside `description`/`repo`/`tech`/`status`: `kind` (e.g. `cli`, `macos`, `web`), `icon` (repo-relative `.png`/`.svg` path), and `vis` (cached GitHub visibility: `public` / `private` / `local`). `config.parse` reads them, `config.serialize` writes them back in a stable order, and `devjournal relocate` round-trips them without loss — so DevJournal and the projects-page generator agree on one authoritative schema per project. README and the man page document the new keys and their allowed values. This closes the four Schema backlog items: metadata lives in each repo's own `.devjournal.toml` (one place per project), no side-file sync, and cached `vis` lets the generator skip its per-repo `gh api` call.
+
+### Changed
+
+- **`build.zig.zon` now carries the release version.** The `.version` field was stale at `0.6.0` while the binary reported `0.6.2`; it is now the release's source of truth, bumped in the release commit alongside the changelog.
+
 ## [0.6.2] - 2026-12-08
 
 ### Added
@@ -22,7 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **`zig build` now installs to `~/.local/bin` automatically.** The default install step copies the binary and man page to the user's local prefix (and re-signs the binary on macOS), so the binary on `PATH` stays in sync with the source without a separate `install-local` step. `zig build install-local` remains as an explicit alias for the same copy. Version is now easy to check staleness with `devjournal version` (currently 0.6.2).
+- **`zig build` now installs to `~/.local/bin` automatically.** The default install step copies the binary and man page to the user's local prefix (and re-signs the binary on macOS), so the binary on `PATH` stays in sync with the source without a separate `install-local` step. `zig build install-local` remains as an explicit alias for the same copy. Version is now easy to check staleness with `devjournal version`.
 - **`adr write`, `adr edit`, and `adr show` for ADR bodies.** Previously `adr create` only stubbed the ADR file — there was no way to write the body content through the CLI, requiring a manual file edit. Now:
   - `adr show <id>` prints an ADR's full content. The id accepts `1`, `001`, `ADR-1`, `ADR-001`, or `ADR-001.md`.
   - `adr write <id> [--body <text>] [--context <text>] [--decision <text>]` replaces the Context/Decision(/Consequences) sections. Body text comes from `--body` or piped stdin. `--context`/`--decision` set those sections directly and `--body` fills Consequences.
@@ -62,6 +74,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 See git history for earlier changes.
 
+[0.7.0]: https://github.com/dickiedyce/devjournal/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/dickiedyce/devjournal/compare/0.6.1...0.6.2
 [0.6.1]: https://github.com/dickiedyce/devjournal/compare/0.6.0...0.6.1
 [0.6.0]: https://github.com/dickiedyce/devjournal/compare/0.5.1...0.6.0
